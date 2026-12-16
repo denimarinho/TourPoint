@@ -1,0 +1,12 @@
+{
+  "name": "TourPoint",
+  "short_name": "TourPoint",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#b3202f",
+  "theme_color": "#b3202f",
+  "lang": "pt-BR",
+  "icons": [
+    {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+  ]
+}

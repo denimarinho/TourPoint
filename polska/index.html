@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#b3202f">
+<title>TourPoint</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon.svg">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--red:#b3202f;--bg:#f6f4f1;--ink:#1d1d1f;--mut:#6b6b70}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+body{display:flex;flex-direction:column;overflow:hidden}
+header{background:var(--red);color:#fff;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px}
+header h1{font-size:18px}
+#status{font-size:12px;opacity:.9;margin-top:2px}
+.chips{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.chip{border:1px solid #fff9;background:transparent;color:#fff;border-radius:999px;padding:6px 12px;font-size:13px}
+.chip.on{background:#fff;color:var(--red);font-weight:600}
+select{border-radius:999px;border:1px solid #fff9;background:transparent;color:#fff;padding:6px 8px;font-size:13px}
+select option{color:#000}
+#map{height:38%;min-height:200px}
+#list{flex:1;overflow:auto;padding:8px 10px calc(env(safe-area-inset-bottom) + 12px)}
+.card{background:#fff;border-radius:12px;padding:11px 13px;margin-bottom:8px;display:flex;gap:11px;box-shadow:0 1px 3px #0001}
+.ic{font-size:24px;width:34px;text-align:center}
+.body{flex:1;min-width:0}
+.name{font-weight:600;font-size:15px}
+.sub{color:var(--mut);font-size:12.5px;margin-top:2px}
+.dist{font-weight:700;color:var(--red);font-size:14px;white-space:nowrap;text-align:right}
+.dist small{display:block;font-weight:400;color:var(--mut);font-size:11px}
+.act{display:flex;gap:12px;margin-top:6px;font-size:13px}
+.act a,.act button{color:var(--red);text-decoration:none;background:none;border:0;font:inherit;padding:0}
+.empty{text-align:center;color:var(--mut);padding:30px 10px}
+.modal{position:fixed;inset:0;background:#0007;display:none;align-items:flex-end;z-index:2000}
+.modal.show{display:flex}
+.sheet{background:#fff;width:100%;max-height:85%;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 18px)}
+.sheet h2{font-size:18px;margin-bottom:8px}
+.sheet img{width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin-bottom:10px}
+.sheet p{line-height:1.5;font-size:15px;white-space:pre-line}
+.sheet .row{display:flex;gap:10px;margin-top:14px}
+.sheet .row a,.sheet .row button{flex:1;text-align:center;padding:10px;border-radius:10px;border:1px solid var(--red);color:var(--red);background:#fff;text-decoration:none;font:inherit;font-size:14px}
+.sheet .row a.pri{background:var(--red);color:#fff}
+.note{font-size:12px;color:var(--mut);margin-top:8px}
+.me{width:14px;height:14px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 2px #1a73e855}
+</style>
+</head>
+<body>
+<header>
+  <h1>🇵🇱 TourPoint</h1>
+  <div id="status">Aguardando GPS…</div>
+  <div class="chips">
+    <button class="chip on" data-k="tur">🏛️ Turísticos</button>
+    <button class="chip on" data-k="his">🏰 Históricos</button>
+    <button class="chip on" data-k="wc">🚻 Banheiros</button>
+    <select id="rad"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option><option value="5000">5 km</option></select>
+  </div>
+</header>
+<div id="map"></div>
+<div id="list"><div class="empty">Permita o acesso à localização para ver os lugares próximos.</div></div>
+
+<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const EP = ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const ICON = {tur:'🏛️', his:'🏰', wc:'🚻'};
+const on = {tur:true, his:true, wc:true};
+let pos = null, lastFetch = null, places = [], markers = [], busy = false;
+
+const map = L.map('map',{zoomControl:false}).setView([52.2297,21.0122],14); // Varsóvia até achar o GPS
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const meMarker = L.marker([0,0],{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[14,14]})});
+const circle = L.circle([0,0],{radius:1000,color:'#b3202f',weight:1,fillOpacity:.04});
+
+function dist(a,b,c,d){const R=6371000,t=x=>x*Math.PI/180,dl=t(c-a),dn=t(d-b);
+  const h=Math.sin(dl/2)**2+Math.cos(t(a))*Math.cos(t(c))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h));}
+const fmt = m => m<1000 ? Math.round(m/10)*10+' m' : (m/1000).toFixed(1)+' km';
+const walk = m => Math.max(1,Math.round(m/80))+' min a pé';
+const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+const TYPES = {castle:'Castelo',monument:'Monumento',memorial:'Memorial',ruins:'Ruínas',archaeological_site:'Sítio arqueológico',
+  church:'Igreja',museum:'Museu',attraction:'Atração',viewpoint:'Mirante',gallery:'Galeria',artwork:'Obra de arte',
+  fort:'Forte',city_gate:'Portão da cidade',wayside_cross:'Cruz',building:'Edifício histórico',manor:'Palacete',
+  tomb:'Túmulo',battlefield:'Campo de batalha',monastery:'Mosteiro',citywalls:'Muralhas',yes:'Local histórico'};
+
+function classify(t){
+  if(t.amenity==='toilets') return 'wc';
+  if(t.historic) return 'his';
+  return 'tur';
+}
+function parse(el){
+  const t=el.tags||{}; const lat=el.lat??el.center?.lat, lon=el.lon??el.center?.lon;
+  if(lat==null) return null;
+  const k=classify(t);
+  const name=t['name:pt']||t['name:en']||t.name||(k==='wc'?'Banheiro público':null);
+  if(!name) return null;
+  const typ=TYPES[t.historic]||TYPES[t.tourism]||(k==='wc'?(t.fee==='yes'?'Pago':t.fee==='no'?'Gratuito':'Banheiro'):'');
+  let wiki=null; const wikiTag=t.wikipedia||null;
+  if(t.wikipedia){const m=t.wikipedia.match(/^(\w+):(.+)$/); if(m) wiki=`https://${m[1]}.wikipedia.org/wiki/${encodeURIComponent(m[2].replace(/ /g,'_'))}`;}
+  return {id:el.type+el.id,k,name,orig:t.name&&t.name!==name?t.name:null,typ,lat,lon,wiki,site:t.website||t['contact:website']||null,
+    wikiTag,hours:t.opening_hours||null,fee:t.fee};
+}
+
+async function fetchPlaces(){
+  if(!pos||busy) return; busy=true;
+  const r=+$('#rad').value, {lat,lon}=pos;
+  $('#status').textContent='Buscando lugares próximos…';
+  const q=`[out:json][timeout:25];(
+nwr["tourism"~"^(attraction|museum|viewpoint|gallery|artwork)$"]["name"](around:${r},${lat},${lon});
+nwr["historic"]["name"](around:${r},${lat},${lon});
+nwr["amenity"="toilets"](around:${r},${lat},${lon});
+);out center tags 600;`;
+  let data=null;
+  for(const ep of EP){
+    try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),30000);
+      const res=await fetch(ep,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});clearTimeout(to);
+      if(res.ok){data=await res.json();break;}}catch(e){}
+  }
+  busy=false;
+  if(data){
+    places=data.elements.map(parse).filter(Boolean);
+    const seen=new Set(); places=places.filter(p=>!seen.has(p.id)&&seen.add(p.id));
+    lastFetch={lat,lon,r};
+    try{localStorage.setItem('cache',JSON.stringify({places,lat,lon,t:Date.now()}));}catch(e){}
+  } else {
+    const c=JSON.parse(localStorage.getItem('cache')||'null');
+    if(c){places=c.places;$('#status').textContent='Sem internet — mostrando dados salvos';}
+    else {$('#status').textContent='Não foi possível buscar os lugares. Verifique a internet.';return;}
+  }
+  render();
+}
+
+function render(){
+  if(!pos) return;
+  places.forEach(p=>p.d=dist(pos.lat,pos.lon,p.lat,p.lon));
+  const vis=places.filter(p=>on[p.k]).sort((a,b)=>a.d-b.d).slice(0,100);
+  markers.forEach(m=>m.remove()); markers=[];
+  vis.forEach(p=>{
+    const m=L.marker([p.lat,p.lon],{icon:L.divIcon({className:'',html:`<div style="font-size:22px;filter:drop-shadow(0 1px 1px #0008)">${ICON[p.k]}</div>`,iconSize:[26,26]})})
+      .addTo(map).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.d)}`);
+    markers.push(m);
+  });
+  if(!$('#status').textContent.startsWith('Sem internet'))
+    $('#status').textContent=`${vis.length} lugares em ${fmt(+$('#rad').value)} • precisão ±${Math.round(pos.acc)} m`;
+  $('#list').innerHTML = vis.length ? vis.map(p=>{
+    const nav=`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=walking`;
+    return `<div class="card"><div class="ic">${ICON[p.k]}</div><div class="body">
+      <div class="name">${esc(p.name)}</div>
+      <div class="sub">${esc(p.typ)}${p.orig?' • '+esc(p.orig):''}${p.hours?' • 🕒 '+esc(p.hours):''}</div>
+      <div class="act"><a href="${nav}" target="_blank" rel="noopener">🧭 Rota</a>
+        <button onclick="focusOn(${p.lat},${p.lon})">📍 Mapa</button>
+        ${p.k!=='wc'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}
+        ${p.site?`<a href="${esc(p.site)}" target="_blank" rel="noopener">🔗 Site</a>`:''}</div></div>
+      <div class="dist">${fmt(p.d)}<small>${walk(p.d)}</small></div></div>`;}).join('')
+    : '<div class="empty">Nada encontrado com esses filtros. Tente aumentar o raio.</div>';
+}
+window.focusOn=(la,lo)=>{map.setView([la,lo],17);window.scrollTo(0,0);};
+
+let first=true;
+function onPos(p){
+  pos={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy};
+  meMarker.setLatLng([pos.lat,pos.lon]).addTo(map); circle.setLatLng([pos.lat,pos.lon]).setRadius(+$('#rad').value).addTo(map);
+  if(first){map.setView([pos.lat,pos.lon],15);first=false;}
+  const moved=!lastFetch||dist(lastFetch.lat,lastFetch.lon,pos.lat,pos.lon)>Math.min(250,lastFetch.r/3);
+  if(moved) fetchPlaces(); else render();
+}
+function onErr(e){
+  $('#status').textContent=e.code===1?'Permissão de localização negada. Ative o GPS nas configurações do navegador.':'Não consegui obter a localização.';
+}
+if('geolocation' in navigator) navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:10000,timeout:30000});
+else $('#status').textContent='Este aparelho não tem geolocalização.';
+
+document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{on[b.dataset.k]=!on[b.dataset.k];b.classList.toggle('on');render();});
+$('#rad').onchange=()=>{circle.setRadius(+$('#rad').value);lastFetch=null;fetchPlaces();};
+
+// ---- Wikipedia ----
+const api=(l,q)=>fetch(`https://${l}.wikipedia.org/w/api.php?format=json&origin=*&${q}`).then(r=>r.json());
+async function findArticle(p){
+  if(p.wikiTag){const m=p.wikiTag.match(/^(\w+):(.+)$/); if(m) return {lang:m[1],title:m[2]};}
+  for(const l of ['pt','pl','en']){
+    try{const d=await api(l,`action=query&list=geosearch&gscoord=${p.lat}|${p.lon}&gsradius=120&gslimit=5`);
+      const g=d.query?.geosearch||[];
+      const nm=(p.name+' '+(p.orig||'')).toLowerCase();
+      const hit=g.find(x=>nm.includes(x.title.toLowerCase())||x.title.toLowerCase().includes(p.name.toLowerCase()))||g[0];
+      if(hit) return {lang:l,title:hit.title};}catch(e){}
+  }
+  return null;
+}
+async function readWiki(id){
+  const p=places.find(x=>x.id===id); if(!p) return;
+  const sh=$('#sheet'); $('#modal').classList.add('show');
+  sh.innerHTML=`<h2>${esc(p.name)}</h2><p>Carregando da Wikipedia…</p>`;
+  try{
+    let a=await findArticle(p);
+    if(!a){sh.innerHTML=`<h2>${esc(p.name)}</h2><p>Não encontrei artigo na Wikipedia para este lugar.</p><div class="row"><button onclick="closeWiki()">Fechar</button></div>`;return;}
+    if(a.lang!=='pt'){ // tenta a versão em português
+      try{const d=await api(a.lang,`action=query&prop=langlinks&lllang=pt&titles=${encodeURIComponent(a.title)}`);
+        const pg=Object.values(d.query.pages)[0]; if(pg.langlinks?.[0]) a={lang:'pt',title:pg.langlinks[0]['*']};}catch(e){}
+    }
+    const r=await fetch(`https://${a.lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(a.title.replace(/ /g,'_'))}`);
+    const d=await r.json();
+    const url=d.content_urls?.mobile?.page||d.content_urls?.desktop?.page;
+    const langName={pt:'português',pl:'polonês',en:'inglês'}[a.lang]||a.lang;
+    sh.innerHTML=`${d.thumbnail?`<img src="${d.thumbnail.source}" alt="">`:''}<h2>${esc(d.title||p.name)}</h2>
+      <p>${esc(d.extract||'Sem resumo disponível.')}</p>
+      ${a.lang!=='pt'?`<div class="note">Artigo em ${langName} (sem versão em português).</div>`:''}
+      <div class="row"><a class="pri" href="${url}" target="_blank" rel="noopener">Abrir na Wikipedia</a><button onclick="closeWiki()">Fechar</button></div>`;
+  }catch(e){sh.innerHTML=`<h2>${esc(p.name)}</h2><p>Não consegui carregar. Verifique a internet.</p><div class="row"><button onclick="closeWiki()">Fechar</button></div>`;}
+}
+function closeWiki(){$('#modal').classList.remove('show');}
+$('#modal').onclick=e=>{if(e.target.id==='modal')closeWiki();};
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
