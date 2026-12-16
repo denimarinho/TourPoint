@@ -90,7 +90,7 @@ select option{color:#000}
 <div id="list"><div class="empty">Permita o acesso à localização para ver os lugares próximos.</div></div>
 
 <div class="drive" id="drive">
-  <div class="dtop"><b>🚗 Modo direção</b><button id="dmute" aria-label="Som">🔊</button><button id="dclose" aria-label="Fechar">✕</button></div>
+  <div class="dtop"><b>🚗 Modo direção</b><button id="dsight" aria-label="Avisar pontos turísticos">🏰</button><button id="dmute" aria-label="Som">🔊</button><button id="dclose" aria-label="Fechar">✕</button></div>
   <div id="dstat">Aguardando GPS…</div>
   <div id="dmapwrap"><div id="dmap" class="rotmap"></div></div>
   <div id="dcard"></div>
@@ -100,7 +100,16 @@ select option{color:#000}
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const $ = s => document.querySelector(s);
-const EP = ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const EP = ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+// Consulta todos os espelhos ao mesmo tempo e usa o primeiro que responder com dados.
+async function overpass(q,ms=30000){
+  const acs=EP.map(()=>new AbortController()), to=setTimeout(()=>acs.forEach(a=>a.abort()),ms); let empty=null;
+  const tries=EP.map((ep,i)=>fetch(ep,{method:'POST',body:'data='+encodeURIComponent(q),signal:acs[i].signal})
+    .then(r=>r.ok?r.json():Promise.reject(0))
+    .then(d=>{ if(!d.elements) throw 0; if(!d.elements.length){empty=d;throw 0;} return d; }));
+  try{ const d=await Promise.any(tries); acs.forEach(a=>a.abort()); return d; }
+  catch(e){ return empty; } finally{ clearTimeout(to); }
+}
 const ICON = {tur:'🏛️', his:'🏰', wc:'🚻'};
 const on = {tur:true, his:true, wc:true};
 const mk = new Map(); let pinId = null; let follow = true, prog = false;
@@ -149,12 +158,7 @@ nwr["tourism"~"^(attraction|museum|viewpoint|gallery|artwork)$"]["name"](around:
 nwr["historic"]["name"](around:${r},${lat},${lon});
 nwr["amenity"="toilets"](around:${r},${lat},${lon});
 );out center tags 600;`;
-  let data=null;
-  for(const ep of EP){
-    try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),30000);
-      const res=await fetch(ep,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});clearTimeout(to);
-      if(res.ok){data=await res.json();break;}}catch(e){}
-  }
+  const data=await overpass(q);
   busy=false;
   if(data){
     places=data.elements.map(parse).filter(Boolean);
@@ -297,23 +301,32 @@ $('#compass').onclick=async()=>{
   rotOn=!rotOn; $('#compass').classList.toggle('on',rotOn); applyRot();
 };
 // ---- Modo direção ----
-const D={on:false,towns:[],fetched:null,announced:new Set(),mute:false,wake:null,busy:false};
+const D={sights:localStorage.getItem('sights')!=='0',on:false,towns:[],fetched:null,announced:new Set(),mute:false,wake:null,busy:false};
 function bearing(a,b,c,d){const t=x=>x*Math.PI/180,y=Math.sin(t(d-b))*Math.cos(t(c)),x=Math.cos(t(a))*Math.sin(t(c))-Math.sin(t(a))*Math.cos(t(c))*Math.cos(t(d-b));return (Math.atan2(y,x)*180/Math.PI+360)%360;}
-const PT={city:'Cidade',town:'Município',village:'Vilarejo'}, THR={city:8000,town:5000,village:2500};
+const PT={city:'Cidade',town:'Município',village:'Vilarejo'}, THR={city:8000,town:5000,village:2500,sight:2500};
 const kmTxt=m=>m<1000?`${Math.round(m/100)*100} metros`:`${(Math.round(m/100)/10).toString().replace('.',',')} quilômetros`;
 function say(text,lang){ if(D.mute||!('speechSynthesis' in window)||!text) return; const u=new SpeechSynthesisUtterance(text); u.lang=lang; speechSynthesis.speak(u); }
 function shortText(t,max=230){ t=(t||'').replace(/\s*\([^)]*\)/g,''); const ss=t.split(/(?<=[.!?])\s+/); let o=''; for(const x of ss){ if(o&&(o+' '+x).length>max)break; o+=(o?' ':'')+x; if(o.length>=max*0.6)break;} return o||t.slice(0,max); }
 
 async function fetchTowns(){
   if(D.busy||!pos) return; D.busy=true; const {lat,lon}=pos;
-  const q=`[out:json][timeout:25];node["place"~"^(city|town|village)$"]["name"](around:15000,${lat},${lon});out body 400;`;
-  for(const ep of EP){
-    try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),25000);
-      const r=await fetch(ep,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});clearTimeout(to);
-      if(r.ok){const d=await r.json();
-        D.towns=d.elements.map(e=>({id:'n'+e.id,lat:e.lat,lon:e.lon,place:e.tags.place,name:e.tags['name:pt']||e.tags.name,
-          pop:+e.tags.population||null,wikiTag:e.tags.wikipedia||null}));
-        D.fetched={lat,lon}; break;}}catch(e){}
+  const W='[~"^(wikipedia|wikidata)$"~"."]';
+  const q=`[out:json][timeout:25];(node["place"~"^(city|town|village)$"]["name"](around:15000,${lat},${lon});nwr["historic"~"^(castle|fort|monument|memorial|ruins|archaeological_site|manor|monastery|city_gate|battlefield|tomb|church|citywalls)$"]["name"]${W}(around:8000,${lat},${lon});nwr["tourism"~"^(attraction|museum|viewpoint|gallery)$"]["name"]${W}(around:8000,${lat},${lon}););out center body 900;`;
+  const d=await overpass(q);
+  if(d){
+        const seen=new Set();
+        D.towns=d.elements.map(e=>{const t=e.tags||{}, la=e.lat??e.center?.lat, lo=e.lon??e.center?.lon; if(la==null) return null;
+          const sight=!t.place;
+          return {id:e.type[0]+e.id,lat:la,lon:lo,place:sight?'sight':t.place,k:sight?(t.historic?'his':'tur'):null,
+            typ:sight?(TYPES[t.historic]||TYPES[t.tourism]||'Atração'):null,name:t['name:pt']||t['name:en']||t.name,
+            pop:+t.population||null,wikiTag:t.wikipedia||null,major:sight&&MAJOR.has(TYPES[t.historic]||TYPES[t.tourism]||'Atração')};})
+          .filter(t=>{if(!t)return false;if(t.place==='sight'&&!t.wikiTag&&!MAJOR.has(t.typ))return false;const k=t.name.toLowerCase()+t.place;if(seen.has(k))return false;seen.add(k);return true;});
+        D.fetched={lat,lon};
+        try{localStorage.setItem('townsCache',JSON.stringify({lat,lon,list:D.towns}));}catch(e){}
+  } else {
+    // sem resposta: usa a última lista salva, se for da região
+    try{const c=JSON.parse(localStorage.getItem('townsCache')||'null');
+      if(c&&dist(c.lat,c.lon,lat,lon)<6000){D.towns=c.list;D.fetched={lat:c.lat,lon:c.lon};}}catch(e){}
   }
   D.busy=false; driveTick();
 }
@@ -323,7 +336,7 @@ async function townSummary(t){
   if(t.wikiTag){const m=t.wikiTag.match(/^(\w+):(.+)$/); if(m) a={lang:m[1],title:m[2]};}
   if(!a){
     const nm=t.name.toLowerCase();
-    const res=await Promise.all(['pt','en','pl','de','es','fr','cs'].map(l=>api(l,`action=query&list=geosearch&gscoord=${t.lat}|${t.lon}&gsradius=3000&gslimit=10`)
+    const res=await Promise.all(['pt','en','pl','de','es','fr','cs'].map(l=>api(l,`action=query&list=geosearch&gscoord=${t.lat}|${t.lon}&gsradius=${t.place==='sight'?500:3000}&gslimit=10`)
       .then(d=>{const h=(d.query?.geosearch||[]).find(x=>x.title.toLowerCase().includes(nm)||nm.includes(x.title.toLowerCase()));return h?{lang:l,title:h.title}:null;}).catch(()=>null)));
     a=res.find(Boolean)||null;
   }
@@ -337,11 +350,11 @@ async function townSummary(t){
   t.sum=out; return out;
 }
 async function announce(t,rel,d){
-  D.announced.add(t.id);
+  D.announced.add(t.id); if(t.place==='sight') D.lastSight=Date.now();
   const side=Math.abs(rel)<25?'Em frente':rel>0?'À direita':'À esquerda', arrow=Math.abs(rel)<25?'⬆️':rel>0?'➡️':'⬅️';
-  const meta=`${PT[t.place]}${t.pop?' • '+t.pop.toLocaleString('pt-BR')+' hab.':''} • ${kmTxt(d)}`;
+  const meta=`${t.place==='sight'?t.typ:PT[t.place]}${t.pop?' • '+t.pop.toLocaleString('pt-BR')+' hab.':''} • ${kmTxt(d)}`;
   const card=$('#dcard');
-  card.innerHTML=`<div class="dc"><div class="dside">${arrow} ${side}</div><div class="dname">${esc(t.name)}</div><div class="dmeta">${esc(meta)}</div><div class="dtext">Buscando descrição…</div></div>`;
+  card.innerHTML=`<div class="dc"><div class="dside">${arrow} ${side}</div><div class="dname">${t.k?ICON[t.k]+' ':''}${esc(t.name)}</div><div class="dmeta">${esc(meta)}</div><div class="dtext">Buscando descrição…</div></div>`;
   say(`${side}, ${t.name}, a ${kmTxt(d)}.`,'pt-BR');
   const sm=await townSummary(t);
   const el=card.querySelector('.dtext'); if(!el) return;
@@ -349,23 +362,25 @@ async function announce(t,rel,d){
     if(sm.lang!=='pt') el.insertAdjacentHTML('beforeend',`<div class="dmeta" style="margin-top:8px">(descrição em ${sm.lang==='en'?'inglês':sm.lang})</div>`); }
   else el.textContent='Sem descrição na Wikipedia.';
 }
-const worth=t=>t.place!=='village'||(t.wikiTag&&(t.pop||0)>=1500);
+const MAJOR=new Set(['Castelo','Forte','Ruínas','Sítio arqueológico','Mosteiro','Palacete','Portão da cidade','Campo de batalha','Muralhas','Museu','Mirante','Galeria']);
+const worth=t=>t.place==='sight'?D.sights:(t.place!=='village'||(t.wikiTag&&(t.pop||0)>=1500));
+const soft=t=>t.place==='village'||t.place==='sight';
 function driveTick(){
   if(!D.on||!pos) return;
   driveMap();
-  if(!D.fetched||dist(D.fetched.lat,D.fetched.lon,pos.lat,pos.lon)>5000){ if(!D.busy) fetchTowns(); }
+  if((!D.fetched||dist(D.fetched.lat,D.fetched.lon,pos.lat,pos.lon)>5000)&&!D.busy&&Date.now()-(D.lastTry||0)>15000){ D.lastTry=Date.now(); fetchTowns(); }
   if(pos.heading==null){ $('#dstat').textContent='Comece a se mover para eu descobrir a direção…'; return; }
   const sp=pos.speed!=null?'':'';
   const list=D.towns.map(t=>{const d=dist(pos.lat,pos.lon,t.lat,t.lon),b=bearing(pos.lat,pos.lon,t.lat,t.lon);
     return {t,d,rel:((b-pos.heading+540)%360)-180};});
-  const news=list.filter(x=>Math.abs(x.rel)<=120&&x.d<THR[x.t.place]&&!D.announced.has(x.t.id)&&worth(x.t)).sort((a,b)=>a.d-b.d);
-  if(news.length){const n=news[0]; const busy='speechSynthesis' in window&&speechSynthesis.speaking;
-    if(n.t.place==='village'&&busy) return; // espera a fala terminar
-    if(n.t.place!=='village'&&busy) speechSynthesis.cancel();
-    announce(n.t,n.rel,n.d);}
+  const nowT=Date.now();
+  const news=list.filter(x=>Math.abs(x.rel)<=120&&x.d<(x.t.place==='sight'&&!x.t.major?1200:THR[x.t.place])&&!D.announced.has(x.t.id)&&worth(x.t)&&(x.t.place!=='sight'||nowT-(D.lastSight||0)>(x.t.major?15000:60000))).sort((a,b)=>a.d-b.d);
+  if(news.length){const busy='speechSynthesis' in window&&speechSynthesis.speaking;
+    const hard=news.find(x=>!soft(x.t)), n=hard||(busy?null:news[0]);
+    if(n){ if(hard&&busy) speechSynthesis.cancel(); announce(n.t,n.rel,n.d); }}
   $('#dstat').textContent=`Rumo ${Math.round(pos.heading)}° • ${D.towns.length} localidades por perto`;
   $('#dnext').innerHTML='<b>Mais à frente</b>'+list.filter(x=>Math.abs(x.rel)<50&&x.d>1000&&x.d<15000&&worth(x.t)).sort((a,b)=>a.d-b.d).slice(0,4)
-    .map(x=>`<div>${esc(x.t.name)} — ${(x.d/1000).toFixed(1)} km</div>`).join('');
+    .map(x=>`<div>${x.t.k?ICON[x.t.k]+' ':''}${esc(x.t.name)} — ${(x.d/1000).toFixed(1)} km</div>`).join('');
 }
 async function wakeOn(){try{D.wake=await navigator.wakeLock?.request('screen');}catch(e){}}
 function driveOpen(){
@@ -401,11 +416,14 @@ function driveMap(){
   dgrp.clearLayers();
   D.towns.filter(worth).map(t=>({t,d:dist(pos.lat,pos.lon,t.lat,t.lon)})).filter(x=>x.d<9000).sort((a,b)=>a.d-b.d).slice(0,12)
     .forEach(x=>L.marker([x.t.lat,x.t.lon],{interactive:false,icon:L.divIcon({className:'',iconSize:[120,22],iconAnchor:[60,11],
-      html:`<div class="cnt"><span class="tl">${esc(x.t.name)}</span></div>`})}).addTo(dgrp));
+      html:`<div class="cnt"><span class="tl">${x.t.k?ICON[x.t.k]+' ':''}${esc(x.t.name)}</span></div>`})}).addTo(dgrp));
 }
 window.addEventListener('resize',()=>{sizeMain();if(D.on){sizeDmap();driveMap();}});
 $('#drv').onclick=driveOpen; $('#dclose').onclick=driveClose;
+const syncSight=()=>{$('#dsight').style.opacity=D.sights?1:.35;};syncSight();
+$('#dsight').onclick=()=>{D.sights=!D.sights;localStorage.setItem('sights',D.sights?'1':'0');syncSight();driveTick();};
 $('#dmute').onclick=()=>{D.mute=!D.mute;$('#dmute').textContent=D.mute?'🔇':'🔊';if(D.mute)speechSynthesis?.cancel();};
+setInterval(()=>{if(D.on)driveTick();},10000); // tenta de novo se a busca falhou
 document.addEventListener('visibilitychange',()=>{if(D.on&&document.visibilityState==='visible')wakeOn();});
 sizeMain();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
