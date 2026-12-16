@@ -26,7 +26,11 @@ select option{color:#000}
 .rotmap{position:absolute;transform-origin:50% 50%;transition:transform .2s linear;transform:rotate(calc(var(--r,0deg) * -1))}
 #compass{position:absolute;top:8px;right:8px;z-index:1200;width:42px;height:42px;border-radius:50%;border:0;background:#fff;box-shadow:0 1px 5px #0006;font-size:20px;opacity:.85}
 #compass.on{background:var(--red);opacity:1}
-.leaflet-popup{rotate:var(--r,0deg);transform-origin:50% 100%}
+.leaflet-popup{display:none}
+#pin{position:absolute;left:8px;right:8px;bottom:8px;z-index:1200;background:#fff;border-radius:14px;padding:10px 40px 10px 12px;box-shadow:0 2px 10px #0007;display:none}
+#pin.show{display:block}
+#pin .name{font-weight:700;font-size:15px}
+#pin button.x{position:absolute;top:6px;right:8px;border:0;background:none;font-size:20px;color:var(--mut)}
 #list{flex:1;overflow:auto;padding:8px 10px calc(env(safe-area-inset-bottom) + 12px)}
 .card{background:#fff;border-radius:12px;padding:11px 13px;margin-bottom:8px;display:flex;gap:11px;box-shadow:0 1px 3px #0001}
 .ic{font-size:24px;width:34px;text-align:center}
@@ -80,7 +84,7 @@ select option{color:#000}
     <select id="rad"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option><option value="5000">5 km</option></select>
   </div>
 </header>
-<div id="mapwrap"><div id="map" class="rotmap"></div><button id="compass" class="on" aria-label="Girar mapa com a bússola" title="Girar mapa com a bússola">🧭</button></div>
+<div id="mapwrap"><div id="map" class="rotmap"></div><div id="pin"></div><button id="compass" class="on" aria-label="Girar mapa com a bússola" title="Girar mapa com a bússola">🧭</button></div>
 <div id="list"><div class="empty">Permita o acesso à localização para ver os lugares próximos.</div></div>
 
 <div class="drive" id="drive">
@@ -97,6 +101,7 @@ const $ = s => document.querySelector(s);
 const EP = ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const ICON = {tur:'🏛️', his:'🏰', wc:'🚻'};
 const on = {tur:true, his:true, wc:true};
+const mk = new Map(); let pinId = null;
 let pos = null, lastFetch = null, places = [], markers = [], busy = false;
 
 const map = L.map('map',{zoomControl:false}).setView([20,0],2); // vista mundial até achar o GPS
@@ -166,12 +171,15 @@ function render(){
   if(!pos) return;
   places.forEach(p=>p.d=dist(pos.lat,pos.lon,p.lat,p.lon));
   const vis=places.filter(p=>on[p.k]).sort((a,b)=>a.d-b.d).slice(0,100);
-  markers.forEach(m=>m.remove()); markers=[];
+  const keep=new Set(vis.map(p=>p.id));
+  for(const [id,m] of mk){ if(!keep.has(id)){ m.remove(); mk.delete(id); } }
   vis.forEach(p=>{
-    const m=L.marker([p.lat,p.lon],{icon:L.divIcon({className:'',html:`<div class="cnt" style="font-size:22px;filter:drop-shadow(0 1px 1px #0008)">${ICON[p.k]}</div>`,iconSize:[26,26]})})
-      .addTo(map).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.d)}`);
-    markers.push(m);
+    if(mk.has(p.id)) return;
+    const m=L.marker([p.lat,p.lon],{icon:L.divIcon({className:'',html:`<div class="cnt" style="font-size:24px;filter:drop-shadow(0 1px 1px #0008)">${ICON[p.k]}</div>`,iconSize:[40,40],iconAnchor:[20,20]})}).addTo(map);
+    m.on('click',e=>{L.DomEvent.stopPropagation(e);showPin(p.id);});
+    mk.set(p.id,m);
   });
+  if(pinId) showPin(pinId);
   if(!$('#status').textContent.startsWith('Sem internet'))
     $('#status').textContent=`${vis.length} lugares em ${fmt(+$('#rad').value)} • precisão ±${Math.round(pos.acc)} m`;
   $('#list').innerHTML = vis.length ? vis.map(p=>{
@@ -186,6 +194,18 @@ function render(){
       <div class="dist">${fmt(p.d)}<small>${walk(p.d)}</small></div></div>`;}).join('')
     : '<div class="empty">Nada encontrado com esses filtros. Tente aumentar o raio.</div>';
 }
+function showPin(id){
+  const p=places.find(x=>x.id===id); if(!p){hidePin();return;}
+  pinId=id; const d=p.d??(pos?dist(pos.lat,pos.lon,p.lat,p.lon):0);
+  const nav=`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=walking`;
+  const el=$('#pin'); el.innerHTML=`<button class="x" onclick="hidePin()" aria-label="Fechar">✕</button><div class="name">${esc(p.name)}</div>
+    <div class="sub">${esc(p.typ)} • ${fmt(d)} • ${walk(d)}</div>
+    <div class="act"><a href="${nav}" target="_blank" rel="noopener">🧭 Rota</a>${p.k!=='wc'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}</div>`;
+  el.classList.add('show');
+}
+function hidePin(){pinId=null;$('#pin').classList.remove('show');}
+window.hidePin=hidePin;
+map.on('click',hidePin);
 window.focusOn=(la,lo)=>{rotOn=false;$('#compass').classList.remove('on');applyRot();map.setView([la,lo],17);};
 
 let first=true;
@@ -248,12 +268,12 @@ $('#modal').onclick=e=>{if(e.target.id==='modal')closeWiki();};
 
 
 // ---- Bússola: mapa gira com o topo do telemóvel (aparelho na horizontal) ----
-let rotOn=true, compassH=null, rotC=0, lastApply=0;
+let rotOn=true, compassH=null, rotC=0, lastApply=0, wasEff=false;
 function applyRot(){
   const eff=rotOn&&compassH!=null&&!D.on, el=$('#map');
-  if(eff){ const cur=((rotC%360)+360)%360; rotC+=((compassH-cur+540)%360)-180; map.dragging.disable(); if(pos) map.setView([pos.lat,pos.lon],map.getZoom(),{animate:false}); }
+  if(eff){ const cur=((rotC%360)+360)%360; rotC+=((compassH-cur+540)%360)-180; map.dragging.disable(); if(!wasEff&&pos) map.setView([pos.lat,pos.lon],map.getZoom(),{animate:false}); }
   else { rotC=360*Math.round(rotC/360); map.dragging.enable(); }
-  el.style.setProperty('--r',rotC+'deg');
+  wasEff=eff; el.style.setProperty('--r',rotC+'deg');
 }
 function onOrient(e){
   let h=null;
