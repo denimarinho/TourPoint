@@ -7,6 +7,7 @@
 <title>TourPoint</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 :root{--red:#b3202f;--bg:#f6f4f1;--ink:#1d1d1f;--mut:#6b6b70}
@@ -43,6 +44,18 @@ select option{color:#000}
 .sheet .row a,.sheet .row button{flex:1;text-align:center;padding:10px;border-radius:10px;border:1px solid var(--red);color:var(--red);background:#fff;text-decoration:none;font:inherit;font-size:14px}
 .sheet .row a.pri{background:var(--red);color:#fff}
 .note{font-size:12px;color:var(--mut);margin-top:8px}
+.drive{position:fixed;inset:0;background:#15151a;color:#fff;z-index:3000;display:none;flex-direction:column;padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 14px);overflow:auto}
+.drive.show{display:flex}
+.dtop{display:flex;align-items:center;gap:10px;font-size:18px}.dtop b{flex:1}
+.dtop button{background:#ffffff22;color:#fff;border:0;border-radius:10px;font-size:20px;padding:8px 14px}
+#dstat{color:#b9b9c4;font-size:14px;margin:8px 0 14px}
+.dc{background:#23232b;border-radius:18px;padding:18px;margin-bottom:12px}
+.dside{font-size:20px;color:#ff8a96;font-weight:700}
+.dname{font-size:34px;font-weight:800;margin:4px 0}
+.dmeta{color:#b9b9c4;font-size:15px;margin-bottom:10px}
+.dtext{font-size:19px;line-height:1.45}
+.dn{font-size:14px;color:#b9b9c4;margin:4px 2px}
+.dn div{padding:5px 0;border-top:1px solid #ffffff18}
 .me{width:14px;height:14px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 2px #1a73e855}
 </style>
 </head>
@@ -54,12 +67,19 @@ select option{color:#000}
     <button class="chip on" data-k="tur">🏛️ Turísticos</button>
     <button class="chip on" data-k="his">🏰 Históricos</button>
     <button class="chip on" data-k="wc">🚻 Banheiros</button>
+    <button class="chip" id="drv" style="background:#fff;color:var(--red);font-weight:600">🚗 Direção</button>
     <select id="rad"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option><option value="5000">5 km</option></select>
   </div>
 </header>
 <div id="map"></div>
 <div id="list"><div class="empty">Permita o acesso à localização para ver os lugares próximos.</div></div>
 
+<div class="drive" id="drive">
+  <div class="dtop"><b>🚗 Modo direção</b><button id="dmute" aria-label="Som">🔊</button><button id="dclose" aria-label="Fechar">✕</button></div>
+  <div id="dstat">Aguardando GPS…</div>
+  <div id="dcard"></div>
+  <div class="dn" id="dnext"></div>
+</div>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -160,11 +180,15 @@ window.focusOn=(la,lo)=>{map.setView([la,lo],17);window.scrollTo(0,0);};
 
 let first=true;
 function onPos(p){
-  pos={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy};
+  const prev=pos, c=p.coords;
+  pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy,heading:null};
+  if(c.heading!=null&&!isNaN(c.heading)&&(c.speed||0)>1.5) pos.heading=c.heading;
+  else if(prev&&dist(prev.lat,prev.lon,pos.lat,pos.lon)>20) pos.heading=bearing(prev.lat,prev.lon,pos.lat,pos.lon);
+  else pos.heading=prev?prev.heading:null;
   meMarker.setLatLng([pos.lat,pos.lon]).addTo(map); circle.setLatLng([pos.lat,pos.lon]).setRadius(+$('#rad').value).addTo(map);
   if(first){map.setView([pos.lat,pos.lon],15);first=false;}
   const moved=!lastFetch||dist(lastFetch.lat,lastFetch.lon,pos.lat,pos.lon)>Math.min(250,lastFetch.r/3);
-  if(moved) fetchPlaces(); else render();
+  if(D.on) driveTick(); else if(moved) fetchPlaces(); else render();
 }
 function onErr(e){
   $('#status').textContent=e.code===1?'Permissão de localização negada. Ative o GPS nas configurações do navegador.':'Não consegui obter a localização.';
@@ -211,6 +235,89 @@ async function readWiki(id){
 }
 function closeWiki(){$('#modal').classList.remove('show');}
 $('#modal').onclick=e=>{if(e.target.id==='modal')closeWiki();};
+
+// ---- Modo direção ----
+const D={on:false,towns:[],fetched:null,announced:new Set(),mute:false,wake:null,busy:false};
+function bearing(a,b,c,d){const t=x=>x*Math.PI/180,y=Math.sin(t(d-b))*Math.cos(t(c)),x=Math.cos(t(a))*Math.sin(t(c))-Math.sin(t(a))*Math.cos(t(c))*Math.cos(t(d-b));return (Math.atan2(y,x)*180/Math.PI+360)%360;}
+const PT={city:'Cidade',town:'Município',village:'Vilarejo'}, THR={city:8000,town:5000,village:2500};
+const kmTxt=m=>m<1000?`${Math.round(m/100)*100} metros`:`${(Math.round(m/100)/10).toString().replace('.',',')} quilômetros`;
+function say(text,lang){ if(D.mute||!('speechSynthesis' in window)||!text) return; const u=new SpeechSynthesisUtterance(text); u.lang=lang; speechSynthesis.speak(u); }
+function shortText(t,max=230){ t=(t||'').replace(/\s*\([^)]*\)/g,''); const ss=t.split(/(?<=[.!?])\s+/); let o=''; for(const x of ss){ if(o&&(o+' '+x).length>max)break; o+=(o?' ':'')+x; if(o.length>=max*0.6)break;} return o||t.slice(0,max); }
+
+async function fetchTowns(){
+  if(D.busy||!pos) return; D.busy=true; const {lat,lon}=pos;
+  const q=`[out:json][timeout:25];node["place"~"^(city|town|village)$"]["name"](around:15000,${lat},${lon});out body 400;`;
+  for(const ep of EP){
+    try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),25000);
+      const r=await fetch(ep,{method:'POST',body:'data='+encodeURIComponent(q),signal:ac.signal});clearTimeout(to);
+      if(r.ok){const d=await r.json();
+        D.towns=d.elements.map(e=>({id:'n'+e.id,lat:e.lat,lon:e.lon,place:e.tags.place,name:e.tags['name:pt']||e.tags.name,
+          pop:+e.tags.population||null,wikiTag:e.tags.wikipedia||null}));
+        D.fetched={lat,lon}; break;}}catch(e){}
+  }
+  D.busy=false; driveTick();
+}
+async function townSummary(t){
+  if(t.sum!==undefined) return t.sum;
+  let a=null;
+  if(t.wikiTag){const m=t.wikiTag.match(/^(\w+):(.+)$/); if(m) a={lang:m[1],title:m[2]};}
+  if(!a){
+    const nm=t.name.toLowerCase();
+    const res=await Promise.all(['pt','en','pl','de','es','fr','cs'].map(l=>api(l,`action=query&list=geosearch&gscoord=${t.lat}|${t.lon}&gsradius=3000&gslimit=10`)
+      .then(d=>{const h=(d.query?.geosearch||[]).find(x=>x.title.toLowerCase().includes(nm)||nm.includes(x.title.toLowerCase()));return h?{lang:l,title:h.title}:null;}).catch(()=>null)));
+    a=res.find(Boolean)||null;
+  }
+  let out=null;
+  if(a){try{
+    if(a.lang!=='pt'){const d=await api(a.lang,`action=query&prop=langlinks&lllang=pt&titles=${encodeURIComponent(a.title)}`);
+      const pg=Object.values(d.query.pages)[0]; if(pg.langlinks?.[0]) a={lang:'pt',title:pg.langlinks[0]['*']};}
+    const r=await fetch(`https://${a.lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(a.title.replace(/ /g,'_'))}`);
+    const d=await r.json(); if(d.extract) out={text:shortText(d.extract),lang:a.lang};
+  }catch(e){}}
+  t.sum=out; return out;
+}
+async function announce(t,rel,d){
+  D.announced.add(t.id);
+  const side=Math.abs(rel)<25?'Em frente':rel>0?'À direita':'À esquerda', arrow=Math.abs(rel)<25?'⬆️':rel>0?'➡️':'⬅️';
+  const meta=`${PT[t.place]}${t.pop?' • '+t.pop.toLocaleString('pt-BR')+' hab.':''} • ${kmTxt(d)}`;
+  const card=$('#dcard');
+  card.innerHTML=`<div class="dc"><div class="dside">${arrow} ${side}</div><div class="dname">${esc(t.name)}</div><div class="dmeta">${esc(meta)}</div><div class="dtext">Buscando descrição…</div></div>`;
+  say(`${side}, ${t.name}, a ${kmTxt(d)}.`,'pt-BR');
+  const sm=await townSummary(t);
+  const el=card.querySelector('.dtext'); if(!el) return;
+  if(sm){ el.textContent=sm.text; const L={pt:'pt-BR',en:'en-US',pl:'pl-PL',de:'de-DE',es:'es-ES',fr:'fr-FR',cs:'cs-CZ'}[sm.lang]||sm.lang; if(sm.lang==='pt'||sm.lang==='en'||('speechSynthesis' in window&&speechSynthesis.getVoices().some(v=>v.lang.toLowerCase().startsWith(sm.lang)))) say(sm.text,L);
+    if(sm.lang!=='pt') el.insertAdjacentHTML('beforeend',`<div class="dmeta" style="margin-top:8px">(descrição em ${sm.lang==='en'?'inglês':sm.lang})</div>`); }
+  else el.textContent='Sem descrição na Wikipedia.';
+}
+const worth=t=>t.place!=='village'||(t.wikiTag&&(t.pop||0)>=1500);
+function driveTick(){
+  if(!D.on||!pos) return;
+  if(!D.fetched||dist(D.fetched.lat,D.fetched.lon,pos.lat,pos.lon)>5000){ if(!D.busy) fetchTowns(); }
+  if(pos.heading==null){ $('#dstat').textContent='Comece a se mover para eu descobrir a direção…'; return; }
+  const sp=pos.speed!=null?'':'';
+  const list=D.towns.map(t=>{const d=dist(pos.lat,pos.lon,t.lat,t.lon),b=bearing(pos.lat,pos.lon,t.lat,t.lon);
+    return {t,d,rel:((b-pos.heading+540)%360)-180};});
+  const news=list.filter(x=>Math.abs(x.rel)<=120&&x.d<THR[x.t.place]&&!D.announced.has(x.t.id)&&worth(x.t)).sort((a,b)=>a.d-b.d);
+  if(news.length){const n=news[0]; const busy='speechSynthesis' in window&&speechSynthesis.speaking;
+    if(n.t.place==='village'&&busy) return; // espera a fala terminar
+    if(n.t.place!=='village'&&busy) speechSynthesis.cancel();
+    announce(n.t,n.rel,n.d);}
+  $('#dstat').textContent=`Rumo ${Math.round(pos.heading)}° • ${D.towns.length} localidades por perto`;
+  $('#dnext').innerHTML='<b>Mais à frente</b>'+list.filter(x=>Math.abs(x.rel)<50&&x.d>1000&&x.d<15000&&worth(x.t)).sort((a,b)=>a.d-b.d).slice(0,4)
+    .map(x=>`<div>${esc(x.t.name)} — ${(x.d/1000).toFixed(1)} km</div>`).join('');
+}
+async function wakeOn(){try{D.wake=await navigator.wakeLock?.request('screen');}catch(e){}}
+function driveOpen(){
+  D.on=true; $('#drive').classList.add('show'); D.announced.clear(); D.fetched=null;
+  $('#dcard').innerHTML=''; $('#dnext').innerHTML='';
+  $('#dstat').textContent=pos?'Buscando localidades…':'Aguardando GPS…';
+  if('speechSynthesis' in window){speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance('Modo direção ativado.'); u.lang='pt-BR'; if(!D.mute) speechSynthesis.speak(u);}
+  wakeOn(); driveTick();
+}
+function driveClose(){D.on=false;$('#drive').classList.remove('show');speechSynthesis?.cancel();D.wake?.release?.();D.wake=null;}
+$('#drv').onclick=driveOpen; $('#dclose').onclick=driveClose;
+$('#dmute').onclick=()=>{D.mute=!D.mute;$('#dmute').textContent=D.mute?'🔇':'🔊';if(D.mute)speechSynthesis?.cancel();};
+document.addEventListener('visibilitychange',()=>{if(D.on&&document.visibilityState==='visible')wakeOn();});
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
