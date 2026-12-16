@@ -48,7 +48,7 @@ select option{color:#000}
 </head>
 <body>
 <header>
-  <h1>🇵🇱 TourPoint</h1>
+  <h1>📍 TourPoint</h1>
   <div id="status">Aguardando GPS…</div>
   <div class="chips">
     <button class="chip on" data-k="tur">🏛️ Turísticos</button>
@@ -69,7 +69,7 @@ const ICON = {tur:'🏛️', his:'🏰', wc:'🚻'};
 const on = {tur:true, his:true, wc:true};
 let pos = null, lastFetch = null, places = [], markers = [], busy = false;
 
-const map = L.map('map',{zoomControl:false}).setView([52.2297,21.0122],14); // Varsóvia até achar o GPS
+const map = L.map('map',{zoomControl:false}).setView([20,0],2); // vista mundial até achar o GPS
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
 const meMarker = L.marker([0,0],{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[14,14]})});
 const circle = L.circle([0,0],{radius:1000,color:'#b3202f',weight:1,fillOpacity:.04});
@@ -179,13 +179,13 @@ $('#rad').onchange=()=>{circle.setRadius(+$('#rad').value);lastFetch=null;fetchP
 const api=(l,q)=>fetch(`https://${l}.wikipedia.org/w/api.php?format=json&origin=*&${q}`).then(r=>r.json());
 async function findArticle(p){
   if(p.wikiTag){const m=p.wikiTag.match(/^(\w+):(.+)$/); if(m) return {lang:m[1],title:m[2]};}
-  for(const l of ['pt','pl','en']){
-    try{const d=await api(l,`action=query&list=geosearch&gscoord=${p.lat}|${p.lon}&gsradius=120&gslimit=5`);
-      const g=d.query?.geosearch||[];
-      const nm=(p.name+' '+(p.orig||'')).toLowerCase();
+  const langs=['pt','en','es','fr','de','it','pl','cs','nl'];
+  const nm=(p.name+' '+(p.orig||'')).toLowerCase();
+  const res=await Promise.all(langs.map(l=>api(l,`action=query&list=geosearch&gscoord=${p.lat}|${p.lon}&gsradius=120&gslimit=5`)
+    .then(d=>{const g=d.query?.geosearch||[];
       const hit=g.find(x=>nm.includes(x.title.toLowerCase())||x.title.toLowerCase().includes(p.name.toLowerCase()))||g[0];
-      if(hit) return {lang:l,title:hit.title};}catch(e){}
-  }
+      return hit?{lang:l,title:hit.title}:null;}).catch(()=>null)));
+  return res.find(Boolean)||null;
   return null;
 }
 async function readWiki(id){
@@ -202,7 +202,7 @@ async function readWiki(id){
     const r=await fetch(`https://${a.lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(a.title.replace(/ /g,'_'))}`);
     const d=await r.json();
     const url=d.content_urls?.mobile?.page||d.content_urls?.desktop?.page;
-    const langName={pt:'português',pl:'polonês',en:'inglês'}[a.lang]||a.lang;
+    const langName={en:'inglês',es:'espanhol',fr:'francês',de:'alemão',it:'italiano',pl:'polonês',cs:'tcheco',nl:'holandês'}[a.lang]||a.lang;
     sh.innerHTML=`${d.thumbnail?`<img src="${d.thumbnail.source}" alt="">`:''}<h2>${esc(d.title||p.name)}</h2>
       <p>${esc(d.extract||'Sem resumo disponível.')}</p>
       ${a.lang!=='pt'?`<div class="note">Artigo em ${langName} (sem versão em português).</div>`:''}
