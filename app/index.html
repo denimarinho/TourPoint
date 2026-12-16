@@ -50,6 +50,11 @@ select option{color:#000}
 .dtop button{background:#ffffff22;color:#fff;border:0;border-radius:10px;font-size:20px;padding:8px 14px}
 #dstat{color:#b9b9c4;font-size:14px;margin:8px 0 14px}
 .dc{background:#23232b;border-radius:18px;padding:18px;margin-bottom:12px}
+#dmapwrap{position:relative;overflow:hidden;border-radius:16px;height:42vh;min-height:220px;flex:none;margin-bottom:12px;background:#e9e6e0}
+#dmap{position:absolute;transform-origin:50% 50%;transition:transform .7s linear;transform:rotate(calc(var(--r,0deg) * -1))}
+.cnt{transition:transform .7s linear;transform:rotate(var(--r,0deg));display:flex;align-items:center;justify-content:center;width:100%;height:100%}
+.tl{background:#fff;color:#222;border-radius:10px;padding:2px 7px;font:600 12px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0006}
+.car svg{width:34px;height:34px;filter:drop-shadow(0 1px 2px #0008)}
 .dside{font-size:20px;color:#ff8a96;font-weight:700}
 .dname{font-size:34px;font-weight:800;margin:4px 0}
 .dmeta{color:#b9b9c4;font-size:15px;margin-bottom:10px}
@@ -77,6 +82,7 @@ select option{color:#000}
 <div class="drive" id="drive">
   <div class="dtop"><b>🚗 Modo direção</b><button id="dmute" aria-label="Som">🔊</button><button id="dclose" aria-label="Fechar">✕</button></div>
   <div id="dstat">Aguardando GPS…</div>
+  <div id="dmapwrap"><div id="dmap"></div></div>
   <div id="dcard"></div>
   <div class="dn" id="dnext"></div>
 </div>
@@ -181,7 +187,7 @@ window.focusOn=(la,lo)=>{map.setView([la,lo],17);window.scrollTo(0,0);};
 let first=true;
 function onPos(p){
   const prev=pos, c=p.coords;
-  pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy,heading:null};
+  pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy,heading:null,speed:c.speed||0};
   if(c.heading!=null&&!isNaN(c.heading)&&(c.speed||0)>1.5) pos.heading=c.heading;
   else if(prev&&dist(prev.lat,prev.lon,pos.lat,pos.lon)>20) pos.heading=bearing(prev.lat,prev.lon,pos.lat,pos.lon);
   else pos.heading=prev?prev.heading:null;
@@ -292,6 +298,7 @@ async function announce(t,rel,d){
 const worth=t=>t.place!=='village'||(t.wikiTag&&(t.pop||0)>=1500);
 function driveTick(){
   if(!D.on||!pos) return;
+  driveMap();
   if(!D.fetched||dist(D.fetched.lat,D.fetched.lon,pos.lat,pos.lon)>5000){ if(!D.busy) fetchTowns(); }
   if(pos.heading==null){ $('#dstat').textContent='Comece a se mover para eu descobrir a direção…'; return; }
   const sp=pos.speed!=null?'':'';
@@ -312,9 +319,35 @@ function driveOpen(){
   $('#dcard').innerHTML=''; $('#dnext').innerHTML='';
   $('#dstat').textContent=pos?'Buscando localidades…':'Aguardando GPS…';
   if('speechSynthesis' in window){speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance('Modo direção ativado.'); u.lang='pt-BR'; if(!D.mute) speechSynthesis.speak(u);}
-  wakeOn(); driveTick();
+  wakeOn(); lastH=null; setTimeout(()=>{sizeDmap();driveTick();},50);
 }
 function driveClose(){D.on=false;$('#drive').classList.remove('show');speechSynthesis?.cancel();D.wake?.release?.();D.wake=null;}
+
+// ---- Mapa giratório (topo = sentido da viagem) ----
+let dmap=null,dgrp=null,dcar=null,rotCum=0,lastH=null;
+function sizeDmap(){const w=$('#dmapwrap'),el=$('#dmap'),W=w.clientWidth,H=w.clientHeight,G=Math.ceil(Math.hypot(W,H));
+  el.style.width=el.style.height=G+'px';el.style.left=(W-G)/2+'px';el.style.top=(H-G)/2+'px'; if(dmap) dmap.invalidateSize(false);}
+function initDmap(){ if(dmap) return;
+  dmap=L.map('dmap',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomAnimation:false,fadeAnimation:false,inertia:false});
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(dmap);
+  dgrp=L.layerGroup().addTo(dmap);
+  dcar=L.marker([0,0],{interactive:false,icon:L.divIcon({className:'car',iconSize:[34,34],iconAnchor:[17,17],
+    html:'<div class="cnt"><svg viewBox="0 0 24 24"><path d="M12 2 4 21l8-4 8 4z" fill="#1a73e8" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg></div>'})}).addTo(dmap);
+  sizeDmap(); }
+function driveMap(){
+  if(!pos) return; initDmap();
+  const el=$('#dmap');
+  if(pos.heading!=null){ if(lastH==null) rotCum=pos.heading; else rotCum+=((pos.heading-lastH+540)%360)-180; lastH=pos.heading; el.style.setProperty('--r',rotCum+'deg'); }
+  const h=lastH??0, sp=pos.speed||0, z=sp<8?16:sp<17?15:sp<27?14:13, k=$('#dmapwrap').clientHeight*0.22, a=h*Math.PI/180;
+  const pt=dmap.project([pos.lat,pos.lon],z);
+  dmap.setView(dmap.unproject(L.point(pt.x+Math.sin(a)*k,pt.y-Math.cos(a)*k),z),z,{animate:false});
+  dcar.setLatLng([pos.lat,pos.lon]);
+  dgrp.clearLayers();
+  D.towns.filter(worth).map(t=>({t,d:dist(pos.lat,pos.lon,t.lat,t.lon)})).filter(x=>x.d<9000).sort((a,b)=>a.d-b.d).slice(0,12)
+    .forEach(x=>L.marker([x.t.lat,x.t.lon],{interactive:false,icon:L.divIcon({className:'',iconSize:[120,22],iconAnchor:[60,11],
+      html:`<div class="cnt"><span class="tl">${esc(x.t.name)}</span></div>`})}).addTo(dgrp));
+}
+window.addEventListener('resize',()=>{if(D.on){sizeDmap();driveMap();}});
 $('#drv').onclick=driveOpen; $('#dclose').onclick=driveClose;
 $('#dmute').onclick=()=>{D.mute=!D.mute;$('#dmute').textContent=D.mute?'🔇':'🔊';if(D.mute)speechSynthesis?.cancel();};
 document.addEventListener('visibilitychange',()=>{if(D.on&&document.visibilityState==='visible')wakeOn();});
