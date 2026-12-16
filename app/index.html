@@ -22,7 +22,11 @@ header h1{font-size:18px}
 .chip.on{background:#fff;color:var(--red);font-weight:600}
 select{border-radius:999px;border:1px solid #fff9;background:transparent;color:#fff;padding:6px 8px;font-size:13px}
 select option{color:#000}
-#map{height:38%;min-height:200px}
+#mapwrap{height:38%;min-height:200px;position:relative;overflow:hidden;flex:none}
+.rotmap{position:absolute;transform-origin:50% 50%;transition:transform .2s linear;transform:rotate(calc(var(--r,0deg) * -1))}
+#compass{position:absolute;top:8px;right:8px;z-index:1200;width:42px;height:42px;border-radius:50%;border:0;background:#fff;box-shadow:0 1px 5px #0006;font-size:20px;opacity:.85}
+#compass.on{background:var(--red);opacity:1}
+.leaflet-popup{rotate:var(--r,0deg);transform-origin:50% 100%}
 #list{flex:1;overflow:auto;padding:8px 10px calc(env(safe-area-inset-bottom) + 12px)}
 .card{background:#fff;border-radius:12px;padding:11px 13px;margin-bottom:8px;display:flex;gap:11px;box-shadow:0 1px 3px #0001}
 .ic{font-size:24px;width:34px;text-align:center}
@@ -51,7 +55,7 @@ select option{color:#000}
 #dstat{color:#b9b9c4;font-size:14px;margin:8px 0 14px}
 .dc{background:#23232b;border-radius:18px;padding:18px;margin-bottom:12px}
 #dmapwrap{position:relative;overflow:hidden;border-radius:16px;height:42vh;min-height:220px;flex:none;margin-bottom:12px;background:#e9e6e0}
-#dmap{position:absolute;transform-origin:50% 50%;transition:transform .7s linear;transform:rotate(calc(var(--r,0deg) * -1))}
+#dmap{transition-duration:.7s}
 .cnt{transition:transform .7s linear;transform:rotate(var(--r,0deg));display:flex;align-items:center;justify-content:center;width:100%;height:100%}
 .tl{background:#fff;color:#222;border-radius:10px;padding:2px 7px;font:600 12px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0006}
 .car svg{width:34px;height:34px;filter:drop-shadow(0 1px 2px #0008)}
@@ -76,13 +80,13 @@ select option{color:#000}
     <select id="rad"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option><option value="5000">5 km</option></select>
   </div>
 </header>
-<div id="map"></div>
+<div id="mapwrap"><div id="map" class="rotmap"></div><button id="compass" class="on" aria-label="Girar mapa com a bússola" title="Girar mapa com a bússola">🧭</button></div>
 <div id="list"><div class="empty">Permita o acesso à localização para ver os lugares próximos.</div></div>
 
 <div class="drive" id="drive">
   <div class="dtop"><b>🚗 Modo direção</b><button id="dmute" aria-label="Som">🔊</button><button id="dclose" aria-label="Fechar">✕</button></div>
   <div id="dstat">Aguardando GPS…</div>
-  <div id="dmapwrap"><div id="dmap"></div></div>
+  <div id="dmapwrap"><div id="dmap" class="rotmap"></div></div>
   <div id="dcard"></div>
   <div class="dn" id="dnext"></div>
 </div>
@@ -164,7 +168,7 @@ function render(){
   const vis=places.filter(p=>on[p.k]).sort((a,b)=>a.d-b.d).slice(0,100);
   markers.forEach(m=>m.remove()); markers=[];
   vis.forEach(p=>{
-    const m=L.marker([p.lat,p.lon],{icon:L.divIcon({className:'',html:`<div style="font-size:22px;filter:drop-shadow(0 1px 1px #0008)">${ICON[p.k]}</div>`,iconSize:[26,26]})})
+    const m=L.marker([p.lat,p.lon],{icon:L.divIcon({className:'',html:`<div class="cnt" style="font-size:22px;filter:drop-shadow(0 1px 1px #0008)">${ICON[p.k]}</div>`,iconSize:[26,26]})})
       .addTo(map).bindPopup(`<b>${esc(p.name)}</b><br>${fmt(p.d)}`);
     markers.push(m);
   });
@@ -182,7 +186,7 @@ function render(){
       <div class="dist">${fmt(p.d)}<small>${walk(p.d)}</small></div></div>`;}).join('')
     : '<div class="empty">Nada encontrado com esses filtros. Tente aumentar o raio.</div>';
 }
-window.focusOn=(la,lo)=>{map.setView([la,lo],17);window.scrollTo(0,0);};
+window.focusOn=(la,lo)=>{rotOn=false;$('#compass').classList.remove('on');applyRot();map.setView([la,lo],17);};
 
 let first=true;
 function onPos(p){
@@ -192,7 +196,7 @@ function onPos(p){
   else if(prev&&dist(prev.lat,prev.lon,pos.lat,pos.lon)>20) pos.heading=bearing(prev.lat,prev.lon,pos.lat,pos.lon);
   else pos.heading=prev?prev.heading:null;
   meMarker.setLatLng([pos.lat,pos.lon]).addTo(map); circle.setLatLng([pos.lat,pos.lon]).setRadius(+$('#rad').value).addTo(map);
-  if(first){map.setView([pos.lat,pos.lon],15);first=false;}
+  if(first){map.setView([pos.lat,pos.lon],15);first=false;} else if(rotOn&&compassH!=null&&!D.on) map.setView([pos.lat,pos.lon],map.getZoom(),{animate:false});
   const moved=!lastFetch||dist(lastFetch.lat,lastFetch.lon,pos.lat,pos.lon)>Math.min(250,lastFetch.r/3);
   if(D.on) driveTick(); else if(moved) fetchPlaces(); else render();
 }
@@ -242,6 +246,29 @@ async function readWiki(id){
 function closeWiki(){$('#modal').classList.remove('show');}
 $('#modal').onclick=e=>{if(e.target.id==='modal')closeWiki();};
 
+
+// ---- Bússola: mapa gira com o topo do telemóvel (aparelho na horizontal) ----
+let rotOn=true, compassH=null, rotC=0, lastApply=0;
+function applyRot(){
+  const eff=rotOn&&compassH!=null&&!D.on, el=$('#map');
+  if(eff){ const cur=((rotC%360)+360)%360; rotC+=((compassH-cur+540)%360)-180; map.dragging.disable(); if(pos) map.setView([pos.lat,pos.lon],map.getZoom(),{animate:false}); }
+  else { rotC=360*Math.round(rotC/360); map.dragging.enable(); }
+  el.style.setProperty('--r',rotC+'deg');
+}
+function onOrient(e){
+  let h=null;
+  if(e.webkitCompassHeading!=null) h=e.webkitCompassHeading;
+  else if(e.alpha!=null&&(e.absolute||e.type==='deviceorientationabsolute')) h=(360-e.alpha)%360;
+  if(h==null||(e.beta!=null&&Math.abs(e.beta)>60)) return; // ignora se o aparelho estiver de pé
+  compassH=compassH==null?h:(compassH+((h-compassH+540)%360-180)*0.3+360)%360;
+  const now=performance.now(); if(now-lastApply>50){lastApply=now;applyRot();}
+}
+window.addEventListener('deviceorientationabsolute',onOrient,true);
+window.addEventListener('deviceorientation',onOrient,true);
+$('#compass').onclick=async()=>{
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){try{await DeviceOrientationEvent.requestPermission();}catch(e){}}
+  rotOn=!rotOn; $('#compass').classList.toggle('on',rotOn); applyRot();
+};
 // ---- Modo direção ----
 const D={on:false,towns:[],fetched:null,announced:new Set(),mute:false,wake:null,busy:false};
 function bearing(a,b,c,d){const t=x=>x*Math.PI/180,y=Math.sin(t(d-b))*Math.cos(t(c)),x=Math.cos(t(a))*Math.sin(t(c))-Math.sin(t(a))*Math.cos(t(c))*Math.cos(t(d-b));return (Math.atan2(y,x)*180/Math.PI+360)%360;}
@@ -321,12 +348,14 @@ function driveOpen(){
   if('speechSynthesis' in window){speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance('Modo direção ativado.'); u.lang='pt-BR'; if(!D.mute) speechSynthesis.speak(u);}
   wakeOn(); lastH=null; setTimeout(()=>{sizeDmap();driveTick();},50);
 }
-function driveClose(){D.on=false;$('#drive').classList.remove('show');speechSynthesis?.cancel();D.wake?.release?.();D.wake=null;}
+function driveClose(){D.on=false;applyRot();$('#drive').classList.remove('show');speechSynthesis?.cancel();D.wake?.release?.();D.wake=null;}
 
 // ---- Mapa giratório (topo = sentido da viagem) ----
 let dmap=null,dgrp=null,dcar=null,rotCum=0,lastH=null;
-function sizeDmap(){const w=$('#dmapwrap'),el=$('#dmap'),W=w.clientWidth,H=w.clientHeight,G=Math.ceil(Math.hypot(W,H));
-  el.style.width=el.style.height=G+'px';el.style.left=(W-G)/2+'px';el.style.top=(H-G)/2+'px'; if(dmap) dmap.invalidateSize(false);}
+function sizeRot(ws,es,m){const w=$(ws),el=$(es),W=w.clientWidth,H=w.clientHeight,G=Math.ceil(Math.hypot(W,H));
+  el.style.width=el.style.height=G+'px';el.style.left=(W-G)/2+'px';el.style.top=(H-G)/2+'px'; if(m) m.invalidateSize(false);}
+const sizeDmap=()=>sizeRot('#dmapwrap','#dmap',dmap);
+const sizeMain=()=>sizeRot('#mapwrap','#map',map);
 function initDmap(){ if(dmap) return;
   dmap=L.map('dmap',{zoomControl:false,attributionControl:false,dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomAnimation:false,fadeAnimation:false,inertia:false});
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(dmap);
@@ -347,10 +376,11 @@ function driveMap(){
     .forEach(x=>L.marker([x.t.lat,x.t.lon],{interactive:false,icon:L.divIcon({className:'',iconSize:[120,22],iconAnchor:[60,11],
       html:`<div class="cnt"><span class="tl">${esc(x.t.name)}</span></div>`})}).addTo(dgrp));
 }
-window.addEventListener('resize',()=>{if(D.on){sizeDmap();driveMap();}});
+window.addEventListener('resize',()=>{sizeMain();if(D.on){sizeDmap();driveMap();}});
 $('#drv').onclick=driveOpen; $('#dclose').onclick=driveClose;
 $('#dmute').onclick=()=>{D.mute=!D.mute;$('#dmute').textContent=D.mute?'🔇':'🔊';if(D.mute)speechSynthesis?.cancel();};
 document.addEventListener('visibilitychange',()=>{if(D.on&&document.visibilityState==='visible')wakeOn();});
+sizeMain();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>

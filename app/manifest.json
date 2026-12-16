@@ -3,6 +3,7 @@
   "short_name": "TourPoint",
   "start_url": "./index.html",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#b3202f",
   "theme_color": "#b3202f",
   "lang": "pt-BR",
