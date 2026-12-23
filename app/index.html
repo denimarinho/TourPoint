@@ -82,6 +82,7 @@ select option{color:#000}
     <button class="chip on" data-k="tur">🏛️ Turísticos</button>
     <button class="chip on" data-k="his">🏰 Históricos</button>
     <button class="chip on" data-k="wc">🚻 Banheiros</button>
+    <button class="chip on" data-k="atm">🏧 ATM</button>
     <button class="chip" id="drv" style="background:#fff;color:var(--red);font-weight:600">🚗 Direção</button>
     <select id="rad"><option value="500">500 m</option><option value="1000" selected>1 km</option><option value="2000">2 km</option><option value="5000">5 km</option></select>
   </div>
@@ -110,8 +111,8 @@ async function overpass(q,ms=30000){
   try{ const d=await Promise.any(tries); acs.forEach(a=>a.abort()); return d; }
   catch(e){ return empty; } finally{ clearTimeout(to); }
 }
-const ICON = {tur:'🏛️', his:'🏰', wc:'🚻'};
-const on = {tur:true, his:true, wc:true};
+const ICON = {tur:'🏛️', his:'🏰', wc:'🚻', atm:'🏧'};
+const on = {tur:true, his:true, wc:true, atm:true};
 const mk = new Map(); let pinId = null; let follow = true, prog = false;
 let pos = null, lastFetch = null, places = [], markers = [], busy = false;
 
@@ -133,6 +134,7 @@ const TYPES = {castle:'Castelo',monument:'Monumento',memorial:'Memorial',ruins:'
 
 function classify(t){
   if(t.amenity==='toilets') return 'wc';
+  if(t.amenity==='atm'||(t.amenity==='bank'&&t.atm==='yes')) return 'atm';
   if(t.historic) return 'his';
   return 'tur';
 }
@@ -140,9 +142,9 @@ function parse(el){
   const t=el.tags||{}; const lat=el.lat??el.center?.lat, lon=el.lon??el.center?.lon;
   if(lat==null) return null;
   const k=classify(t);
-  const name=t['name:pt']||t['name:en']||t.name||(k==='wc'?'Banheiro público':null);
+  const name=k==='atm'?(t.operator||t.brand||t.name||'Caixa eletrônico'):t['name:pt']||t['name:en']||t.name||(k==='wc'?'Banheiro público':null);
   if(!name) return null;
-  const typ=TYPES[t.historic]||TYPES[t.tourism]||(k==='wc'?(t.fee==='yes'?'Pago':t.fee==='no'?'Gratuito':'Banheiro'):'');
+  const typ=k==='atm'?(t.amenity==='bank'?'ATM em banco':'Caixa eletrônico'):TYPES[t.historic]||TYPES[t.tourism]||(k==='wc'?(t.fee==='yes'?'Pago':t.fee==='no'?'Gratuito':'Banheiro'):'');
   let wiki=null; const wikiTag=t.wikipedia||null;
   if(t.wikipedia){const m=t.wikipedia.match(/^(\w+):(.+)$/); if(m) wiki=`https://${m[1]}.wikipedia.org/wiki/${encodeURIComponent(m[2].replace(/ /g,'_'))}`;}
   return {id:el.type+el.id,k,name,orig:t.name&&t.name!==name?t.name:null,typ,lat,lon,wiki,site:t.website||t['contact:website']||null,
@@ -157,6 +159,8 @@ async function fetchPlaces(){
 nwr["tourism"~"^(attraction|museum|viewpoint|gallery|artwork)$"]["name"](around:${r},${lat},${lon});
 nwr["historic"]["name"](around:${r},${lat},${lon});
 nwr["amenity"="toilets"](around:${r},${lat},${lon});
+nwr["amenity"="atm"](around:${r},${lat},${lon});
+nwr["amenity"="bank"]["atm"="yes"](around:${r},${lat},${lon});
 );out center tags 600;`;
   const data=await overpass(q);
   busy=false;
@@ -195,7 +199,7 @@ function render(){
       <div class="sub">${esc(p.typ)}${p.orig?' • '+esc(p.orig):''}${p.hours?' • 🕒 '+esc(p.hours):''}</div>
       <div class="act"><a href="${nav}" target="_blank" rel="noopener">🧭 Rota</a>
         <button onclick="focusOn(${p.lat},${p.lon})">📍 Mapa</button>
-        ${p.k!=='wc'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}
+        ${p.k==='tur'||p.k==='his'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}
         ${p.site?`<a href="${esc(p.site)}" target="_blank" rel="noopener">🔗 Site</a>`:''}</div></div>
       <div class="dist">${fmt(p.d)}<small>${walk(p.d)}</small></div></div>`;}).join('')
     : '<div class="empty">Nada encontrado com esses filtros. Tente aumentar o raio.</div>';
@@ -211,7 +215,7 @@ function showPin(id){
   const nav=`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=walking`;
   const el=$('#pin'); el.innerHTML=`<button class="x" onclick="hidePin()" aria-label="Fechar">✕</button><div class="name">${esc(p.name)}</div>
     <div class="sub">${esc(p.typ)} • ${fmt(d)} • ${walk(d)}</div>
-    <div class="act"><a href="${nav}" target="_blank" rel="noopener">🧭 Rota</a>${p.k!=='wc'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}</div>`;
+    <div class="act"><a href="${nav}" target="_blank" rel="noopener">🧭 Rota</a>${p.k==='tur'||p.k==='his'?`<button onclick="readWiki('${p.id}')">📖 Ler sobre</button>`:''}</div>`;
   el.classList.add('show');
 }
 function hidePin(){pinId=null;$('#pin').classList.remove('show');}
